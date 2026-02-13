@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ollama API 前端示例 - 队列状态显示</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            border-bottom: 3px solid #4CAF50;
+            padding-bottom: 10px;
+        }
+        .input-group {
+            margin: 20px 0;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #555;
+        }
+        input, textarea {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+        textarea {
+            min-height: 100px;
+            resize: vertical;
+        }
+        button {
+            background: #4CAF50;
+            color: white;
+            padding: 12px 30px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-right: 10px;
+        }
+        button:hover {
+            background: #45a049;
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 5px;
+            background: #f9f9f9;
+        }
+        .status.queued {
+            background: #fff3cd;
+            border-left: 4px solid #ffc107;
+        }
+        .status.processing {
+            background: #d1ecf1;
+            border-left: 4px solid #17a2b8;
+        }
+        .status.completed {
+            background: #d4edda;
+            border-left: 4px solid #28a745;
+        }
+        .status.failed {
+            background: #f8d7da;
+            border-left: 4px solid #dc3545;
+        }
+        .result {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f9f9f9;
+            border-radius: 5px;
+            white-space: pre-wrap;
+        }
+        .queue-info {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin: 15px 0;
+        }
+        .queue-item {
+            padding: 15px;
+            background: #e9ecef;
+            border-radius: 5px;
+            text-align: center;
+        }
+        .queue-item strong {
+            display: block;
+            font-size: 24px;
+            color: #4CAF50;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🤖 Ollama API 前端示例</h1>
+
+        <div class="input-group">
+            <label for="question">问题：</label>
+            <textarea id="question" placeholder="请输入你的问题...">介绍一下 Python 编程语言</textarea>
+        </div>
+
+        <div class="input-group">
+            <label for="apiUrl">API 地址：</label>
+            <input type="text" id="apiUrl" value="http://localhost:8001">
+        </div>
+
+        <button id="sendBtn" onclick="sendRequest()">发送请求</button>
+        <button id="cancelBtn" onclick="cancelTask()" disabled>取消任务</button>
+
+        <div id="status" class="status" style="display:none;"></div>
+
+        <div id="queueInfo" class="queue-info" style="display:none;"></div>
+
+        <div id="result" class="result" style="display:none;"></div>
+    </div>
+
+    <script>
+        let currentTaskId = null;
+        let statusInterval = null;
+
+        async function sendRequest() {
+            const question = document.getElementById('question').value;
+            const apiUrl = document.getElementById('apiUrl').value;
+            const statusDiv = document.getElementById('status');
+            const resultDiv = document.getElementById('result');
+            const queueInfoDiv = document.getElementById('queueInfo');
+            const sendBtn = document.getElementById('sendBtn');
+            const cancelBtn = document.getElementById('cancelBtn');
+
+            // 清空之前的结果
+            resultDiv.style.display = 'none';
+            resultDiv.innerHTML = '';
+
+            // 禁用发送按钮
+            sendBtn.disabled = true;
+            cancelBtn.disabled = false;
+
+            try {
+                // 1. 发送异步请求
+                const createResponse = await fetch(`${apiUrl}/api/chat/async`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        model: 'deepseek-r1:14b',
+                        messages: [{role: 'user', content: question}]
+                    })
+                });
+
+                const createData = await createResponse.json();
+                currentTaskId = createData.task_id;
+
+                // 显示初始状态
+                statusDiv.style.display = 'block';
+                statusDiv.className = 'status queued';
+                statusDiv.innerHTML = `
+                    <strong>⏳ ${createData.message}</strong>
+                    <p>任务 ID: ${currentTaskId}</p>
+                `;
+
+                // 2. 开始轮询任务状态
+                statusInterval = setInterval(async () => {
+                    await checkTaskStatus(apiUrl);
+                }, 1000);
+
+            } catch (error) {
+                statusDiv.style.display = 'block';
+                statusDiv.className = 'status failed';
+                statusDiv.innerHTML = `<strong>❌ 错误: ${error.message}</strong>`;
+                sendBtn.disabled = false;
+                cancelBtn.disabled = true;
+            }
+        }
+
+        async function checkTaskStatus(apiUrl) {
+            const statusDiv = document.getElementById('status');
+            const queueInfoDiv = document.getElementById('queueInfo');
+            const resultDiv = document.getElementById('result');
+            const sendBtn = document.getElementById('sendBtn');
+            const cancelBtn = document.getElementById('cancelBtn');
+
+            try {
+                const response = await fetch(`${apiUrl}/api/task/${currentTaskId}`);
+                const task = await response.json();
+
+                // 更新状态显示
+                statusDiv.className = `status ${task.status}`;
+
+                if (task.status === 'queued') {
+                    statusDiv.innerHTML = `
+                        <strong>⏳ 排队中...</strong>
+                        <p>排队位置: 第 ${task.position || 0} 个</p>
+                        <p>任务 ID: ${currentTaskId}</p>
+                    `;
+
+                } else if (task.status === 'processing') {
+                    statusDiv.innerHTML = `
+                        <strong>🔄 处理中...</strong>
+                        <p>任务 ID: ${currentTaskId}</p>
+                    `;
+                    queueInfoDiv.style.display = 'none';
+
+                } else if (task.status === 'completed') {
+                    // 停止轮询
+                    clearInterval(statusInterval);
+
+                    statusDiv.innerHTML = `
+                        <strong>✅ 完成！</strong>
+                        <p>任务 ID: ${currentTaskId}</p>
+                    `;
+
+                    // 显示结果
+                    resultDiv.style.display = 'block';
+                    resultDiv.innerHTML = `
+                        <h3>AI 回答：</h3>
+                        <p>${task.result.message.content}</p>
+                        <hr>
+                        <small>
+                        总耗时: ${(task.result.total_duration / 1_000_000_000).toFixed(2)} 秒 |
+                        生成: ${(task.result.eval_duration / 1_000_000_000).toFixed(2)} 秒
+                        </small>
+                    `;
+
+                    sendBtn.disabled = false;
+                    cancelBtn.disabled = true;
+
+                } else if (task.status === 'failed') {
+                    clearInterval(statusInterval);
+
+                    statusDiv.innerHTML = `
+                        <strong>❌ 失败</strong>
+                        <p>错误: ${task.error}</p>
+                    `;
+
+                    sendBtn.disabled = false;
+                    cancelBtn.disabled = true;
+                }
+
+            } catch (error) {
+                console.error('查询状态失败:', error);
+            }
+        }
+
+        async function cancelTask() {
+            if (!currentTaskId) return;
+
+            const apiUrl = document.getElementById('apiUrl').value;
+            const statusDiv = document.getElementById('status');
+
+            try {
+                await fetch(`${apiUrl}/api/task/${currentTaskId}`, {
+                    method: 'DELETE'
+                });
+
+                clearInterval(statusInterval);
+
+                statusDiv.className = 'status';
+                statusDiv.innerHTML = '<strong>🚫 任务已取消</strong>';
+
+                document.getElementById('sendBtn').disabled = false;
+                document.getElementById('cancelBtn').disabled = true;
+
+            } catch (error) {
+                alert('取消失败: ' + error.message);
+            }
+        }
+    </script>
+</body>
+</html>
